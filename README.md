@@ -54,12 +54,6 @@ docker compose --profile spark up -d --build spark
 
 Spark is optional. Without the Spark profile, the original direct Kafka-to-ClickHouse path continues to work.
 
-Wait for the services to become healthy, then register the Debezium connector:
-
-```bash
-bash scripts/register-connector.sh
-```
-
 The equivalent REST request is:
 
 ```bash
