@@ -53,3 +53,17 @@ FROM cdc.customers_kafka
 WHERE raw != ''
   AND JSONHas(raw, 'op')
   AND operation IN ('c', 'u', 'd', 'r');
+
+-- Spark writes to a separate target so the native ClickHouse Kafka Engine
+-- path and the Spark path can be compared side by side.
+CREATE TABLE IF NOT EXISTS cdc.customers_spark
+(
+    id UInt64,
+    name String,
+    email String,
+    created_at DateTime64(6, 'UTC'),
+    version UInt64,
+    is_deleted UInt8
+)
+ENGINE = ReplacingMergeTree(version, is_deleted)
+ORDER BY id;
