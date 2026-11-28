@@ -112,7 +112,35 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  spark:
+    build:
+      context: ./spark
+    container_name: cdc-spark
+    profiles: ["spark"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      connect:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: dbserver1.public.customers
+      KAFKA_GROUP_ID: spark-customers-cdc
+      CLICKHOUSE_JDBC_URL: jdbc:clickhouse://clickhouse:8123/cdc
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+      SPARK_CHECKPOINT_DIR: /opt/spark-data/checkpoints/customers
+      STARTING_OFFSETS: earliest
+    ports:
+      - "4040:4040"
+    volumes:
+      - spark_checkpoints:/opt/spark-data
+    restart: unless-stopped
+
 volumes:
+  spark_checkpoints:
   postgres_data:
   kafka_data:
   clickhouse_data:
