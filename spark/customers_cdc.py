@@ -37,6 +37,7 @@ kafka_events = (spark.readStream.format("kafka")
     .option("kafka.bootstrap.servers", BOOTSTRAP_SERVERS)
     .option("subscribe", TOPIC)
     .option("startingOffsets", STARTING_OFFSETS)
+    .option("kafka.group.id", os.getenv("KAFKA_GROUP_ID", "spark-customers-cdc"))
     .load())
 
 parsed = (kafka_events.select(
