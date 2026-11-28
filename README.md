@@ -1,6 +1,6 @@
-# PostgreSQL → Debezium → Kafka → ClickHouse
+# PostgreSQL → Debezium → Kafka → Spark → ClickHouse
 
-A local, Docker Compose-based Change Data Capture (CDC) lab. PostgreSQL is the source of truth; Debezium reads PostgreSQL's write-ahead log (WAL), publishes row changes to Kafka, and ClickHouse consumes the CDC stream for analytical queries.
+A local, Docker Compose-based Change Data Capture (CDC) lab. PostgreSQL is the source of truth; Debezium reads PostgreSQL's write-ahead log (WAL), publishes row changes to Kafka, Spark Structured Streaming can optionally transform the CDC stream before writing to ClickHouse. A second, native ClickHouse Kafka Engine path remains available for comparison.
 
 ## Architecture
 
@@ -12,15 +12,17 @@ Application / SQL
                                                 |
                                                 v
                                          Kafka (KRaft)
-                                                |
-                                                v
-                                      ClickHouse Kafka Engine
-                                                |
-                                                v
-                                      Materialized View
-                                                |
-                                                v
-                                      ReplacingMergeTree
+                                           |         \\
+                                           |          \\
+                                           v           v
+                                  Spark Structured   ClickHouse Kafka
+                                    Streaming          Engine (native)
+                                           |           |
+                                           v           v
+                                     ClickHouse   Materialized View
+                                     customers_       |
+                                      spark           v
+                                              ReplacingMergeTree
 ```
 
 ## Components
@@ -28,7 +30,8 @@ Application / SQL
 - PostgreSQL 16 with logical replication enabled
 - Apache Kafka in KRaft mode (no ZooKeeper)
 - Debezium PostgreSQL connector
-- ClickHouse Kafka Engine source table, materialized view, and ReplacingMergeTree target
+- Spark Structured Streaming (optional profile) for parsing, transforming, and writing CDC events
+- ClickHouse Kafka Engine source table, materialized view, and ReplacingMergeTree target (native comparison path)
 - Optional Go consumer (planned extension)
 
 ## Quick start
@@ -41,6 +44,15 @@ cd cdc-dashboard
 cp .env.example .env
 docker compose up -d
 ```
+
+Register Debezium, then optionally start Spark as the processing stage before its ClickHouse sink:
+
+```bash
+bash scripts/register-connector.sh
+docker compose --profile spark up -d --build spark
+```
+
+Spark is optional. Without the Spark profile, the original direct Kafka-to-ClickHouse path continues to work.
 
 Wait for the services to become healthy, then register the Debezium connector:
 
@@ -85,7 +97,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --topic dbserver1.public.customers --from-beginning
 ```
 
-Query the latest customer state in ClickHouse:
+Query the native ClickHouse Kafka Engine path:
 
 ```bash
 docker compose exec clickhouse clickhouse-client \
@@ -101,6 +113,8 @@ bash scripts/smoke-test.sh
 
 The smoke test sends INSERT, UPDATE, and DELETE statements to PostgreSQL and polls ClickHouse for the expected state. It requires Docker Compose, curl, and a running stack.
 
+To run the Spark path, see [the Spark learning lab](spark/README.md). It writes to a separate `cdc.customers_spark` table so you can compare it with the native `cdc.customers` path.
+
 ## Local endpoints
 
 | Service | Endpoint | Credentials |
@@ -111,6 +125,7 @@ The smoke test sends INSERT, UPDATE, and DELETE statements to PostgreSQL and pol
 | Kafka Connect REST | http://localhost:8083 | — |
 | ClickHouse HTTP | http://localhost:8123 | default / clickhouse |
 | ClickHouse native | localhost:9000 | default / clickhouse |
+| Spark UI (when enabled) | http://localhost:4040 | — |
 
 Credentials in `.env.example` are for local development only. Change them before exposing services beyond your machine.
 
@@ -120,7 +135,8 @@ Credentials in `.env.example` are for local development only. Change them before
 - Kafka topic: `dbserver1.public.customers`
 - ClickHouse raw Kafka table: `cdc.customers_kafka`
 - ClickHouse materialized view: `cdc.customers_consumer`
-- ClickHouse current-state target: `cdc.customers`
+- ClickHouse native current-state target: `cdc.customers`
+- Spark current-state target (optional): `cdc.customers_spark`
 
 The materialized view projects Debezium create, update, delete, and snapshot-read events into the target table. Delete events are represented as rows with `is_deleted = 1`; normal reads should use `FINAL` and filter `is_deleted = 0`.
 
@@ -140,6 +156,7 @@ This is an educational baseline. Event timestamps are used as the ReplacingMerge
 - [x] PostgreSQL logical replication and sample schema
 - [x] Debezium connector configuration
 - [x] Kafka-to-ClickHouse ingestion baseline
+- [x] Optional Spark Structured Streaming CDC path
 - [ ] Go consumer with graceful shutdown, retries, and structured logging
 - [ ] Run and harden automated end-to-end INSERT / UPDATE / DELETE tests
 - [ ] Metrics, dashboards, and failure-recovery documentation
