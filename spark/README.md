@@ -2,17 +2,14 @@
 
 This optional service adds a real stream-processing stage between Kafka and ClickHouse.
 
-## Use case
+## Use case: Customer 360 + email-domain analytics
 
-Imagine the event stream is no longer just a direct copy of database rows. Before analytical storage, you may need to:
+The job maintains two complementary ClickHouse projections from the same Debezium stream:
 
-- normalize or enrich events from multiple topics;
-- join customer changes with reference data;
-- compute rolling aggregates or session windows;
-- apply business rules and route invalid events to a dead-letter topic;
-- process large event volumes with a distributed Spark cluster.
+1. **Customer 360 state** in `cdc.customers_spark`: latest customer values, with delete markers.
+2. **CDC event facts** in `cdc.customer_cdc_events_spark`: one record per Kafka partition/offset, including operation, event time, email domain, and an email-format quality flag.
 
-Spark Structured Streaming is useful for these transformations. It reads Debezium's Kafka topic, parses the CDC envelope, selects the correct row image (`before` for deletes, `after` for create/update), and writes a versioned change record to ClickHouse.
+This enables operational queries for current customers and analytical queries such as customer signups/updates/deletes by email domain, plus invalid-email monitoring. It is a deliberately small example of why Spark is useful before ClickHouse: business rules and derived columns can be implemented with DataFrame transformations rather than only a materialized-view projection.
 
 ## Run
 
@@ -23,16 +20,24 @@ docker compose up -d
 bash scripts/register-connector.sh
 ```
 
-Start the optional Spark profile:
+Create the event analytics table. This is required for existing ClickHouse volumes because init scripts are only applied when the data directory is initialized:
 
 ```bash
-docker compose --profile spark up -d --build spark
-docker compose logs -f spark
+docker compose exec -i clickhouse clickhouse-client \
+  --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" \
+  < clickhouse/queries/spark-analytics.sql
 ```
 
-The Spark container downloads the Kafka source and ClickHouse JDBC packages from Maven when it starts. The first start needs internet access.
+If your shell does not have the ClickHouse variables exported, pass the values from your local `.env` or run clickhouse-client interactively and execute the CREATE TABLE statement from that SQL file.
 
-Generate source changes:
+Start or rebuild Spark:
+
+```bash
+docker compose --profile spark up -d --build --force-recreate spark
+docker compose logs -f --tail=100 spark
+```
+
+## Generate changes
 
 ```bash
 docker compose exec postgres psql -U cdc -d inventory -c \
@@ -42,51 +47,63 @@ docker compose exec postgres psql -U cdc -d inventory -c \
   "UPDATE public.customers SET email = 'spark.updated@example.com' WHERE name = 'Spark Learner';"
 
 docker compose exec postgres psql -U cdc -d inventory -c \
+  "INSERT INTO public.customers (name, email) VALUES ('Invalid Email Demo', 'not-an-email');"
+
+docker compose exec postgres psql -U cdc -d inventory -c \
   "DELETE FROM public.customers WHERE name = 'Spark Learner';"
 ```
 
-Inspect the Spark sink:
+## Verify
+
+Current customer state (the delete marker is filtered out):
 
 ```sql
-SELECT id, name, email, version, is_deleted
-FROM cdc.customers_spark
-ORDER BY id, version;
-
-SELECT id, name, email
+SELECT id, name, email, created_at
 FROM cdc.customers_spark FINAL
 WHERE is_deleted = 0
 ORDER BY id;
 ```
 
-Run these queries with clickhouse-client inside the ClickHouse container.
+CDC analytics by email domain:
 
-## How the code works
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    email_domain,
+    countIf(operation = 'c') AS creates,
+    countIf(operation = 'u') AS updates,
+    countIf(operation = 'd') AS deletes,
+    countIf(email_valid = 0) AS invalid_email_events
+FROM cdc.customer_cdc_events_spark FINAL
+GROUP BY minute, email_domain
+ORDER BY minute DESC, email_domain;
+```
 
-1. `readStream.format("kafka")` creates a streaming DataFrame over the Debezium topic.
-2. `from_json` parses each Kafka value using the Debezium envelope schema.
-3. The operation code is interpreted: `c` create, `u` update, `d` delete, `r` snapshot read.
-4. The row image is selected from `after`, except deletes which use `before`.
-5. A version is formed from Debezium's millisecond event timestamp and the Kafka offset. Events for one customer key stay in one Kafka partition, so the offset breaks same-millisecond ties for that key.
-6. `foreachBatch` writes each micro-batch to ClickHouse over JDBC.
-7. Spark checkpoints source progress under `/opt/spark-data/checkpoints/customers`, persisted in the `spark_checkpoints` Docker volume.
+Find invalid email events:
 
-## Compare both ingestion paths
+```sql
+SELECT customer_id, operation, email_domain, event_time, event_id
+FROM cdc.customer_cdc_events_spark FINAL
+WHERE email_valid = 0
+ORDER BY event_time DESC;
+```
 
-The original native ClickHouse path remains enabled and writes to `cdc.customers`. Spark writes to `cdc.customers_spark`. Both read the same Kafka topic using different consumer groups and separate destination tables.
+Run SQL using `docker compose exec clickhouse clickhouse-client`.
 
-| Concern | ClickHouse Kafka Engine | Spark Structured Streaming |
-|---|---|---|
-| Setup | Small and SQL-centric | More moving parts |
-| Transformations | SQL materialized views | Full Spark DataFrame / SQL API |
-| Enrichment | Straightforward projections | Joins, windows, stateful processing |
-| Operational model | ClickHouse consumes Kafka | Separate Spark streaming application |
-| Best fit | Direct Kafka-to-ClickHouse ingestion | Complex transformations before serving |
+## How it works
 
-## Important learning notes
+- Spark reads Debezium's JSON envelope from `dbserver1.public.customers`.
+- `c`, `u`, and `r` use `after`; `d` uses `before`.
+- The state projection retains the existing version calculation and delete marker.
+- The event projection derives `event_id = partition:offset`, event time, lower-cased email domain, and a simple email-format validation flag.
+- `foreachBatch` writes both projections through JDBC.
+- The event table uses `ReplacingMergeTree` keyed by `event_id`, so retries can be collapsed at query time with `FINAL`.
+
+## Important operational notes
 
 - This is a local single-process Spark learning setup (`local[*]`), not a production Spark cluster.
-- The ClickHouse destination is separate so the two approaches do not compete for the same table.
-- `foreachBatch` plus JDBC is at-least-once in this sample: a retry can append a duplicate. ReplacingMergeTree and the `version` column provide a current-state query pattern, but production systems should design idempotency and replay explicitly.
-- Kafka offsets are partition-local. The source primary key is the Kafka message key, so updates for one customer stay on one partition; the offset breaks same-millisecond ties for that key.
-- The checkpoint volume matters. Do not delete it if Spark should resume from prior offsets. To intentionally replay from the beginning, stop Spark and remove the checkpoint volume, then restart with `STARTING_OFFSETS=earliest`.
-- This demo schema is narrow. Schema evolution, malformed-event handling, dead-letter routing, authentication, and production deployment sizing are follow-up exercises.
+- JDBC writes in `foreachBatch` are at-least-once. A batch can be retried, so sinks must be designed for replay. The event table's event key supports deduplication; the state table uses its existing versioned ReplacingMergeTree model.
+- The two JDBC writes are not a cross-table transaction. If the second write fails after the first succeeds, Spark may retry the batch. ReplacingMergeTree handles repeated records at query/merge time, but this is not atomic multi-sink delivery.
+- Keep the checkpoint volume. Do not remove it for a normal restart. Resetting it causes replay from the configured starting offsets.
+- The email validation expression is intentionally illustrative, not a full RFC-compliant email validator.
+- For production, add malformed-envelope quarantine, schema evolution handling, monitoring/alerts, and a durable idempotent sink strategy.
