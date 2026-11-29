@@ -1,11 +1,14 @@
-"""Read Debezium customer events from Kafka and materialize them in ClickHouse.
+"""Read Debezium customer events and materialize state + analytics in ClickHouse.
 
-Demonstrates Kafka ingestion, JSON parsing, CDC operation handling, foreachBatch,
-JDBC writes, and checkpoint-based recovery.
+The state table supports Customer 360 queries. The event table supports
+email-domain analytics and data-quality monitoring.
 """
 import os
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import coalesce, col, from_json, lit, to_timestamp, when
+from pyspark.sql.functions import (
+    coalesce, col, concat_ws, from_json, from_unixtime, lower, lit,
+    regexp_extract, to_timestamp, when,
+)
 from pyspark.sql.types import LongType, StringType, StructField, StructType
 
 BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
@@ -46,33 +49,70 @@ parsed = (kafka_events.select(
     .where(col("event").isNotNull())
     .where(col("event.op").isin("c", "u", "d", "r")))
 
-with_row = parsed.withColumn("row",
-    when(col("event.op") == "d", col("event.before")).otherwise(col("event.after")))
+with_row = parsed.withColumn(
+    "row",
+    when(col("event.op") == "d", col("event.before")).otherwise(col("event.after")),
+)
 
+email = coalesce(col("row.email"), lit(""))
+event_time = coalesce(
+    from_unixtime((coalesce(col("event.ts_ms"), lit(0)).cast("double") / lit(1000.0)))
+        .cast("timestamp"),
+    lit("1970-01-01 00:00:00").cast("timestamp"),
+)
+
+# Keep the original versioned current-state record and add event-level fields
+# for analytics. Kafka partition + offset uniquely identifies a source record.
 records = (with_row.where(col("row").isNotNull()).select(
     col("row.id").cast("long").alias("id"),
     coalesce(col("row.name"), lit("")).alias("name"),
-    coalesce(col("row.email"), lit("")).alias("email"),
+    email.alias("email"),
     coalesce(to_timestamp(col("row.created_at")),
              lit("1970-01-01 00:00:00").cast("timestamp")).alias("created_at"),
     (coalesce(col("event.ts_ms"), lit(0)).cast("long") * lit(1000000)
         + col("offset").cast("long")).alias("version"),
     when(col("event.op") == "d", lit(1)).otherwise(lit(0))
-        .cast("long").alias("is_deleted")))
+        .cast("long").alias("is_deleted"),
+    concat_ws(":", col("partition").cast("string"), col("offset").cast("string"))
+        .alias("event_id"),
+    col("event.op").alias("operation"),
+    event_time.alias("event_time"),
+    lower(regexp_extract(email, r"@([^@]+)$", 1)).alias("email_domain"),
+    when(email.rlike(r"^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"), lit(1))
+        .otherwise(lit(0)).cast("long").alias("email_valid"),
+    col("partition").cast("int").alias("source_partition"),
+    col("offset").cast("long").alias("source_offset"),
+))
 
-def write_microbatch(batch_df, batch_id):
-    if batch_df.rdd.isEmpty():
-        return
-    (batch_df.write.format("jdbc")
+
+def write_jdbc(df, table_name):
+    (df.write.format("jdbc")
         .option("url", JDBC_URL)
-        .option("dbtable", "customers_spark")
+        .option("dbtable", table_name)
         .option("driver", "com.clickhouse.jdbc.ClickHouseDriver")
         .option("user", CLICKHOUSE_USER)
         .option("password", CLICKHOUSE_PASSWORD)
         .option("batchsize", "1000")
         .option("numPartitions", "1")
         .mode("append").save())
-    print(f"Committed Spark micro-batch {batch_id}")
+
+
+def write_microbatch(batch_df, batch_id):
+    if batch_df.rdd.isEmpty():
+        return
+
+    # Sink 1: versioned latest-state projection for Customer 360.
+    state_columns = ["id", "name", "email", "created_at", "version", "is_deleted"]
+    write_jdbc(batch_df.select(*state_columns), "customers_spark")
+
+    # Sink 2: immutable CDC event facts for domain analytics and data quality.
+    event_columns = [
+        "event_id", "id", "operation", "email_domain", "event_time",
+        "email_valid", "source_partition", "source_offset",
+    ]
+    write_jdbc(batch_df.select(*event_columns), "customer_cdc_events_spark")
+    print(f"Committed Spark micro-batch {batch_id} to state and analytics tables")
+
 
 query = (records.writeStream.foreachBatch(write_microbatch)
     .option("checkpointLocation", CHECKPOINT)
