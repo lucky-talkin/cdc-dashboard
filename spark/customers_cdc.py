@@ -78,7 +78,7 @@ records = (with_row.where(col("row").isNotNull()).select(
     col("event.op").alias("operation"),
     event_time.alias("event_time"),
     lower(regexp_extract(email, r"@([^@]+)$", 1)).alias("email_domain"),
-    when(email.rlike(r"^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"), lit(1))
+    when(email.rlike(r"^[^@\s]+@[^@\s]+\.[^@\s]+$"), lit(1))
         .otherwise(lit(0)).cast("long").alias("email_valid"),
     col("partition").cast("int").alias("source_partition"),
     col("offset").cast("long").alias("source_offset"),
