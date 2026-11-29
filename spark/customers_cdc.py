@@ -30,7 +30,11 @@ envelope_schema = StructType([
 ])
 
 spark = (SparkSession.builder.appName("customers-debezium-cdc")
-         .config("spark.sql.shuffle.partitions", "3").getOrCreate())
+        .config(
+                "spark.jars.packages",
+                "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,"
+                "com.clickhouse:clickhouse-jdbc:0.6.5"
+            ).getOrCreate())
 spark.sparkContext.setLogLevel("WARN")
 
 kafka_events = (spark.readStream.format("kafka")
@@ -63,15 +67,17 @@ records = (with_row.where(col("row").isNotNull()).select(
 def write_microbatch(batch_df, batch_id):
     if batch_df.rdd.isEmpty():
         return
-    (batch_df.write.format("jdbc")
-        .option("url", JDBC_URL)
+    (
+        batch_df.write
+        .format("jdbc")
+        .option("url", "jdbc:clickhouse://clickhouse:8123/cdc?http_connection_provider=HTTP_URL_CONNECTION")
         .option("dbtable", "customers_spark")
         .option("driver", "com.clickhouse.jdbc.ClickHouseDriver")
-        .option("user", CLICKHOUSE_USER)
-        .option("password", CLICKHOUSE_PASSWORD)
-        .option("batchsize", "1000")
-        .option("numPartitions", "1")
-        .mode("append").save())
+        .option("user", os.getenv("CLICKHOUSE_USER", "default"))
+        .option("password", os.getenv("CLICKHOUSE_PASSWORD", ""))
+        .mode("append")
+        .save()
+    )
     print(f"Committed Spark micro-batch {batch_id}")
 
 query = (records.writeStream.foreachBatch(write_microbatch)
