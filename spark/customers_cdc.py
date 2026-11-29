@@ -16,6 +16,8 @@ TOPIC = os.getenv("KAFKA_TOPIC", "dbserver1.public.customers")
 CHECKPOINT = os.getenv("SPARK_CHECKPOINT_DIR", "/opt/spark-data/checkpoints/customers")
 STARTING_OFFSETS = os.getenv("STARTING_OFFSETS", "earliest")
 JDBC_URL = os.getenv("CLICKHOUSE_JDBC_URL", "jdbc:clickhouse://clickhouse:8123/cdc")
+if "http_connection_provider=" not in JDBC_URL:
+    JDBC_URL += ("&" if "?" in JDBC_URL else "?") + "http_connection_provider=HTTP_URL_CONNECTION"
 CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
 CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "clickhouse")
 
@@ -33,7 +35,10 @@ envelope_schema = StructType([
 ])
 
 spark = (SparkSession.builder.appName("customers-debezium-cdc")
-         .config("spark.sql.shuffle.partitions", "3").getOrCreate())
+         .config("spark.sql.shuffle.partitions", "3")
+         .config("spark.jars.packages",
+                 "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,"
+                 "com.clickhouse:clickhouse-jdbc:0.6.5").getOrCreate())
 spark.sparkContext.setLogLevel("WARN")
 
 kafka_events = (spark.readStream.format("kafka")
@@ -107,10 +112,13 @@ def write_microbatch(batch_df, batch_id):
 
     # Sink 2: immutable CDC event facts for domain analytics and data quality.
     event_columns = [
-        "event_id", "id", "operation", "email_domain", "event_time",
+        "event_id", "customer_id", "operation", "email_domain", "event_time",
         "email_valid", "source_partition", "source_offset",
     ]
-    write_jdbc(batch_df.select(*event_columns), "customer_cdc_events_spark")
+    write_jdbc(batch_df.select(*[
+        col("id").alias("customer_id") if name == "customer_id" else col(name)
+        for name in event_columns
+    ]), "customer_cdc_events_spark")
     print(f"Committed Spark micro-batch {batch_id} to state and analytics tables")
 
 
