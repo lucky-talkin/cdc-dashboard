@@ -1,0 +1,10 @@
+<!-- Refreshable materialized views are experimental in ClickHouse 24.8.
+     They power the auto-freshening summary tables (CustomerAnalytics /
+     CustomerDailyActivity), so enable them server-wide. -->
+<clickhouse>
+    <profiles>
+        <default>
+            <allow_experimental_refreshable_materialized_view>1</allow_experimental_refreshable_materialized_view>
+        </default>
+    </profiles>
+</clickhouse>

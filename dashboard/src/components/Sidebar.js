@@ -35,9 +35,9 @@ function Sidebar() {
           </li>
         ))}
       </ul>
-      <div className="sidebar-footer">
+      {/* <div className="sidebar-footer">
         Powered by Cube.js + ClickHouse
-      </div>
+      </div> */}
     </aside>
   );
 }
