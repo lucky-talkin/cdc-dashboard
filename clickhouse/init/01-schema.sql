@@ -56,14 +56,32 @@ WHERE raw != ''
 
 -- Spark writes to a separate target so the native ClickHouse Kafka Engine
 -- path and the Spark path can be compared side by side.
+-- Spark-written tables must use plain DateTime (no timezone): the ClickHouse
+-- JDBC driver reports DateTime64(..., 'UTC') as TIMESTAMP_WITH_TIMEZONE,
+-- which Spark's JDBC catalog cannot map.
 CREATE TABLE IF NOT EXISTS cdc.customers_spark
 (
     id UInt64,
     name String,
     email String,
-    created_at DateTime64(6, 'UTC'),
+    created_at DateTime,
     version UInt64,
     is_deleted UInt8
 )
 ENGINE = ReplacingMergeTree(version, is_deleted)
 ORDER BY id;
+
+-- Spark CDC event facts (event_id = partition:offset).
+CREATE TABLE IF NOT EXISTS cdc.customer_cdc_events_spark
+(
+    event_id String,
+    customer_id UInt64,
+    operation LowCardinality(String),
+    email_domain String,
+    event_time DateTime,
+    email_valid UInt8,
+    source_partition Int32,
+    source_offset UInt64
+)
+ENGINE = ReplacingMergeTree(source_offset)
+ORDER BY event_id;

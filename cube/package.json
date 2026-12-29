@@ -1,0 +1,17 @@
+{
+  "name": "cdc-cube-backend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node ./node_modules/.bin/cubejs-server"
+  },
+  "dependencies": {
+    "@cubejs-backend/clickhouse-driver": "^0.36.0",
+    "@cubejs-backend/schema-compiler": "^0.36.0",
+    "@cubejs-backend/server": "^0.36.0",
+    "dotenv": "^18.0.10"
+  },
+  "devDependencies": {
+    "@cubejs-backend/server-core": "^0.36.11"
+  }
+}
