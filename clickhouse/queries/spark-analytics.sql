@@ -1,12 +1,15 @@
--- Run once against the existing ClickHouse volume before restarting Spark.
+-- Kept for reference: the table is now created by clickhouse/init/01-schema.sql.
 -- One row per Kafka source record; event_id is partition:offset.
+-- Note: event_time is plain DateTime, not DateTime64(..., 'UTC') — the
+-- ClickHouse JDBC driver reports tz-aware DateTime64 as
+-- TIMESTAMP_WITH_TIMEZONE, which Spark's JDBC catalog cannot map.
 CREATE TABLE IF NOT EXISTS cdc.customer_cdc_events_spark
 (
     event_id String,
     customer_id UInt64,
     operation LowCardinality(String),
     email_domain String,
-    event_time DateTime64(3, 'UTC'),
+    event_time DateTime,
     email_valid UInt8,
     source_partition Int32,
     source_offset UInt64

@@ -112,6 +112,26 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  cube:
+    build:
+      context: ./cube
+    container_name: cdc-cube
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CUBEJS_DB_TYPE: clickhouse
+      CUBEJS_DB_CLICKHOUSE_URL: http://clickhouse:8123
+      CUBEJS_DB_CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CUBEJS_DB_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+      CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:-dev-secret-change-me}
+      CUBEJS_QUEUE: none
+      CUBEJS_DEV_MODE: "true"
+      CUBEJS_TELEMETRY: "false"
+    ports:
+      - "${CUBE_PORT:-4000}:4000"
+    restart: unless-stopped
+
   spark:
     build:
       context: ./spark

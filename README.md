@@ -38,17 +38,27 @@ Application / SQL
 
 Requirements: Docker Engine and Docker Compose v2.
 
+One command (creates `.env` if missing, starts the stack, waits for health,
+and registers the Debezium connector):
+
 ```bash
 git clone https://github.com/lucky-talkin/cdc-dashboard.git
 cd cdc-dashboard
-cp .env.example .env
-docker compose up -d
+bash scripts/startup.sh
 ```
 
-Register Debezium, then optionally start Spark as the processing stage before its ClickHouse sink:
+Add `--with-spark` to also start the Spark CDC consumer:
 
 ```bash
-bash scripts/register-connector.sh
+bash scripts/startup.sh --with-spark
+```
+
+Manual equivalent, if you prefer step by step:
+
+```bash
+cp .env.example .env
+docker compose up -d
+bash scripts/register-connector.sh          # polls until the connector is RUNNING
 docker compose --profile spark up -d --build spark
 ```
 
@@ -142,6 +152,7 @@ This is an educational baseline. Event timestamps are used as the ReplacingMerge
 - ReplacingMergeTree performs replacement during merges; use `FINAL` when query-time replacement semantics are required.
 - Debezium's PostgreSQL connector uses the `pgoutput` logical decoding plugin and the `dbz_publication` publication created by the PostgreSQL init script.
 - The PostgreSQL init scripts run only when the data volume is first created. To recreate the database from scratch, use `docker compose down -v` (this destroys local data).
+- Spark-written ClickHouse tables (`customers_spark`, `customer_cdc_events_spark`) use plain `DateTime`, not `DateTime64(..., 'UTC')`: the ClickHouse JDBC driver reports tz-aware `DateTime64` as `TIMESTAMP_WITH_TIMEZONE`, which Spark's JDBC catalog cannot map. Keep these columns tz-free.
 - Pin and review image versions before using this stack outside local development.
 
 ## Project roadmap
